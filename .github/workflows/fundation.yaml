@@ -1,0 +1,194 @@
+name: "Azure AI Landing Zone Main"
+run-name: "az-ai-lz-${{ github.event.inputs.requestor }}-${{ github.event.inputs.geo }}-${{ github.event.inputs.appid }}"
+
+on:
+  repository_dispatch:
+    types: [ailz-foundation]
+  workflow_dispatch:
+    inputs:
+      appid:
+        description: "Application ID"
+        required: true
+        type: string
+        default: "12345"
+      geo:
+        description: "Geographic Region"
+        required: true
+        default: "swdn"
+        type: choice
+        options:
+          - swdn
+          - emea
+          - amer
+          - apac
+      requestor:
+        description: "Requester CDSID"
+        required: true
+        type: string
+        default: "albinlnnflt@microsoft.com"
+      github_id:
+        description: "Provide your GitHub ID"
+        type: string
+        required: true
+        default: albinlonnfalt
+      monitoring:
+        description: "Monitoring enabled"
+        type: boolean
+        required: true
+        default: false
+      search_addon:
+        description: "Enable Azure AI Search"
+        type: boolean
+        required: true
+        default: false
+      storage_addon:
+        description: "Enable Azure Storage"
+        type: boolean
+        required: true
+        default: false
+
+env:
+  ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+  ARM_CLIENT_SECRET: ${{ secrets.ARM_CLIENT_SECRET }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+  ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+  TF_VAR_GHPAT: ${{ secrets.GHPAT }}
+  TF_VAR_AI_FLOWER_HUB_SUB_ID: ${{ vars.FLOWER_HUB_SUB_ID }} //
+  TF_VAR_LOG_SUB_ID: ${{ vars.LOG_SUB_ID }} //
+  TF_VAR_DIAGLOGGING_TO_SA_ID: "/subscriptions/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx/resourceGroups/rg-logging-archiving/providers/Microsoft.Storage/storageAccounts/diagloggingailz"
+  TF_VAR_ENROLLMENT: "211831"
+  TF_VAR_REQUESTOR: ${{ github.event.inputs.requestor }}
+  TF_VAR_GEO: ${{ github.event.inputs.geo }}
+  TF_VAR_APPID: ${{ github.event.inputs.appid }}
+
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    outputs:
+      sub_id: ${{ steps.set_outputs.outputs.sub_id }}
+      random: ${{ steps.set_outputs.outputs.random }}
+      timestamp: ${{ steps.set_outputs.outputs.timestamp }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set outputs
+        id: set_outputs
+        run: | # TODO: Fix sub_id to be dynamic to the one foundation creates
+          echo "sub_id=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxx" >> $GITHUB_OUTPUT
+          echo "random=3432" >> $GITHUB_OUTPUT
+          echo "timestamp=20240523153045" >> $GITHUB_OUTPUT
+
+  deployment:
+    runs-on: ubuntu-latest
+    needs: foundation
+    env:
+      TF_VAR_RANDOM: ${{ needs.foundation.outputs.random }}
+      TF_VAR_TIMESTAMP: ${{ needs.foundation.outputs.timestamp }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Trim and export all subscription IDs
+        run: |
+          export TF_VAR_ONBOARD_SUB_ID=$(echo "${{ needs.foundation.outputs.sub_id }}" | xargs)
+          export TF_VAR_AI_FLOWER_HUB_SUB_ID=$(echo "${{ vars.FLOWER_HUB_SUB_ID }}" | xargs)
+          export TF_VAR_LOG_SUB_ID=$(echo "${{ vars.LOG_SUB_ID }}" | xargs)
+          echo "TF_VAR_ONBOARD_SUB_ID=$TF_VAR_ONBOARD_SUB_ID" >> $GITHUB_ENV
+          echo "TF_VAR_AI_FLOWER_HUB_SUB_ID=$TF_VAR_AI_FLOWER_HUB_SUB_ID" >> $GITHUB_ENV
+          echo "TF_VAR_LOG_SUB_ID=$TF_VAR_LOG_SUB_ID" >> $GITHUB_ENV
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+
+      - name: Debug Client ID
+        run: |
+          echo "Using ARM_CLIENT_ID=$ARM_CLIENT_ID"
+
+      - name: Terraform Init
+        run: |
+          echo "Setting Terraform variables..."
+          export TF_VAR_ONBOARD_SUB_ID=$(echo "${{ needs.foundation.outputs.sub_id }}" | xargs)
+          echo "TF_VAR_ONBOARD_SUB_ID=$TF_VAR_ONBOARD_SUB_ID" >> $GITHUB_ENV
+          echo "New ONBOARD_SUB_ID: $TF_VAR_ONBOARD_SUB_ID"
+          cd deployment
+          terraform init \
+            -backend-config="resource_group_name=rg-logging-archiving" \
+            -backend-config="storage_account_name=saterraformstateailz" \
+            -backend-config="container_name=ailz" \
+            -backend-config="key=${{ needs.foundation.outputs.sub_id }}.tfstate"
+
+      - name: Debug Client ID
+        run: echo "Using ARM_CLIENT_ID=$ARM_CLIENT_ID"
+
+      - name: Terraform Plan
+        run: |
+          echo "Running Terraform plan..."
+          cd deployment
+          terraform plan -out=tfplan
+          echo "Terraform plan completed."
+
+      - name: Terraform Apply
+        run: |
+          echo "Applying Terraform plan..."
+          cd deployment
+          terraform apply -auto-approve tfplan
+
+      - name: Push artifacts to new repository
+        run: |
+          echo "Push AILZ IaC artifacts to newly created repository"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          # copy template 
+          git clone https://albinlonnfalt:${{secrets.GHPAT}}@github.com/albinlonnfalt/az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}.git
+          cp -r deployment/templates/ailz/. az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}/
+          cd az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}
+          # push to newly created repository
+          git add .
+          if ! git diff --cached --quiet; then
+            git commit -m "Init ailz"
+            git push origin main
+            echo "Changes pushed to GitHub"
+          else
+            echo "No changes to commit"
+          fi
+
+      - name: Push search addon artifacts to repository
+        if: ${{ github.event.inputs.search_addon == 'true' }}
+        run: |
+          echo "Push Search Addon"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          # Copy search addon to iac folder in the target repo
+          cp -r deployment/templates/search/search/. az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}/iac/search/
+          cp -r deployment/templates/search/wf-search.yaml az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}/.github/workflows/
+          cd az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}
+          git add .
+          if ! git diff --cached --quiet; then
+            git commit -m "Init search addon"
+            git push origin main
+            echo "Changes pushed to GitHub"
+          else
+            echo "No changes to commit"
+          fi
+
+      - name: Push storage add on artifacts to repository
+        if: ${{ github.event.inputs.storage_addon == 'true' }}
+        run: |
+          echo "Push Storage Addon"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          # Copy storage addon to iac folder in the target repo
+          cp -r deployment/templates/storage/storage/. az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}/iac/storage/
+          cp -r deployment/templates/storage/wf-storage.yaml az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}/.github/workflows/
+          cd az-ailz-${{ github.event.inputs.appid }}-${{ env.TF_VAR_RANDOM }}
+          git add .
+          if ! git diff --cached --quiet; then
+            git commit -m "Init Storage addon"
+            git push origin main
+            echo "Changes pushed to GitHub"
+          else
+            echo "No changes to commit"
+          fi

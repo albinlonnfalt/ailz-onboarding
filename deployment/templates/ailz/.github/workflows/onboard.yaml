@@ -1,0 +1,43 @@
+name: "AILZ - Onboarding"
+run-name: "ailz-onboard"
+
+on:
+  #workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'iac/onboard/*'
+      - 'iac/search/*'
+      - 'iac/storage/*'
+  
+
+permissions:
+  id-token: write
+  contents: read
+
+defaults:
+  run:
+    working-directory: iac/onboard
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{vars.CLIENTID}} #umi-app
+          tenant-id: 'xxxxx-xxxx-xxxx-xxxx-xxxxxxxx' # Move to varible
+          subscription-id: ${{vars.SUBSCRIPTIONID}}
+
+      - name: Deploy
+        id: deployment
+        run: |
+          az deployment group create -g rg-ai-landingzone -f main.bicep -p name=${{vars.NAME}}
+
+
+          
